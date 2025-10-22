@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 import os, io, re, csv, zipfile
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin
 import streamlit as st
 import pandas as pd
 import requests
-from PIL import Image, ImageOps, Image
+from PIL import Image, ImageOps
 
 def to_square(img: Image.Image, size: int, bg=(255,255,255)) -> Image.Image:
     if img.mode in ("RGBA","P"):
@@ -29,8 +29,6 @@ def normalize_urls(images_field: str, base_domain: str) -> list[str]:
             urls.append(u)
         elif u.startswith("/"):
             urls.append(urljoin(base_domain, u))
-        else:
-            urls.append(u)
     return urls
 
 def fetch(url: str) -> bytes | None:
@@ -42,19 +40,17 @@ def fetch(url: str) -> bytes | None:
     except Exception:
         return None
 
-def make_filename(sku: str, idx: int, size: int, ext="jpg"):
-    base = re.sub(r"[^A-Za-z0-9\-_]+","", sku or "SKU")
-    return f"{base}_{idx:02d}_{size}.{ext}"
+def clean_sku(s: str) -> str:
+    return re.sub(r"[^A-Za-z0-9\-_]+","", s or "SKU")
 
-st.set_page_config(page_title="Woo → Image Resizer (SKU naming)", layout="wide")
-st.title("ממיר תמונות מייצוא WooCommerce לשמות לפי SKU + ריבוע בגודל לפי בחירה")
+st.set_page_config(page_title="המרת גודל תמונה חשבשבת גו נייצ׳ר מהאתרים", layout="wide")
+st.title("המרת גודל תמונה חשבשבת גו נייצ׳ר מהאתרים")
 
 with st.sidebar:
     site = st.radio("בחר אתר מקור", options=["GoNature", "GoTactical"], index=0, horizontal=False)
     domain = "https://gonature.co.il" if site == "GoNature" else "https://gotactical.co.il"
     sizes_str = st.text_input("גדלים (פיקסלים), מופרדים בפסיקים", value="1080,500,250")
-    bg_white = st.checkbox("רקע לבן", value=True)
-    st.caption("הכלי יוצר תמונות ריבועיות (contain) ושומר JPG באיכות גבוהה.")
+    st.caption("הכלי בוחר תמונת מוצר ראשית אחת לכל SKU, ממיר לריבוע, ושומר בשם הקובץ = ה־SKU בלבד.")
     st.markdown(f"**דומיין בסיס:** {domain}")
 
 uploaded = st.file_uploader("העלה קובץ יצוא WooCommerce (CSV)", type=["csv"])
@@ -80,29 +76,31 @@ if uploaded:
             total = len(df)
             prog = st.progress(0.0)
             for i, row in df.iterrows():
-                sku = (row.get(col_sku) or "").strip()
+                raw_sku = (row.get(col_sku) or "").strip()
+                sku = clean_sku(raw_sku)
                 images_field = (row.get(col_images) or "").strip()
                 urls = normalize_urls(images_field, base_domain=domain)
-                good = 0
-                for idx, url in enumerate(urls, start=1):
-                    if not (url.startswith("http://") or url.startswith("https://")):
-                        continue
-                    content = fetch(url)
-                    if not content:
-                        continue
-                    try:
-                        img = Image.open(io.BytesIO(content))
-                        for size in sizes:
-                            out = to_square(img, size, bg=(255,255,255))
-                            name = make_filename(sku or "SKU", idx, size, "jpg")
-                            ib = io.BytesIO()
-                            out.save(ib, format="JPEG", quality=90, optimize=True, progressive=True)
-                            zips[size].writestr(name, ib.getvalue())
-                        good += 1
-                    except Exception:
-                        continue
-                report.append({"SKU": sku, "Images found": len(urls), "Images processed": good})
-                prog.progress((len(report))/total)
+                chosen_url = None
+                for url in urls:
+                    if url.startswith("http://") or url.startswith("https://"):
+                        chosen_url = url
+                        break
+                processed = False
+                if chosen_url:
+                    content = fetch(chosen_url)
+                    if content:
+                        try:
+                            img = Image.open(io.BytesIO(content))
+                            for size in sizes:
+                                out = to_square(img, size, bg=(255,255,255))
+                                ib = io.BytesIO()
+                                out.save(ib, format="JPEG", quality=90, optimize=True, progressive=True)
+                                zips[size].writestr(f"{sku}.jpg", ib.getvalue())
+                            processed = True
+                        except Exception:
+                            processed = False
+                report.append({"SKU": raw_sku, "Chosen image URL": chosen_url or "", "Processed": "Yes" if processed else "No"})
+                prog.progress((i+1)/total)
             for z in zips.values():
                 z.close()
             st.success("העיבוד הושלם.")
@@ -112,4 +110,4 @@ if uploaded:
             st.subheader("דוח עיבוד")
             st.dataframe(pd.DataFrame(report))
 else:
-    st.info("בחר אתר, הזן גדלים והעלה קובץ CSV מייצוא WooCommerce הכולל עמודת SKU ועמודת Images.")    
+    st.info("בחר אתר, הזן גדלים והעלה קובץ CSV. לכל SKU תיבחר תמונת מוצר אחת ושם הקובץ יהיה ה־SKU בלבד.")

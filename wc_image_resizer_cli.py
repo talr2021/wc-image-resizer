@@ -31,16 +31,15 @@ def normalize_urls(images_field: str) -> list[str]:
             urls.append(u)
     return urls
 
-def make_filename(sku: str, idx: int, size: int, ext="jpg"):
-    base = re.sub(r"[^A-Za-z0-9\-_]+","", sku or "SKU")
-    return f"{base}_{idx:02d}_{size}.{ext}"
+def clean_sku(s: str) -> str:
+    return re.sub(r"[^A-Za-z0-9\-_]+","", s or "SKU")
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("csv_path", help="קובץ יצוא WooCommerce (CSV)")
+    ap = argparse.ArgumentParser(description="תמונה ראשית אחת לכל SKU ושם קובץ = SKU בלבד, בגדלים שתבחר.")
+    ap.add_argument("csv_path", help="קובץ יצוא WooCommerce (CSV) עם עמודות SKU ו-Images")
     ap.add_argument("--sku-col", default="SKU", help="שם עמודת ה-SKU בקובץ")
-    ap.add_argument("--images-col", default="Images", help="שם עמודת התמונות בקובץ (URLs מופרדים בפסיקים)")
-    ap.add_argument("--sizes", default="1080,500,250", help="גדלים מופרדים בפסידים, למשל 1080,500")
+    ap.add_argument("--images-col", default="Images", help="שם עמודת התמונות (URLs מופרדים בפסיקים)")
+    ap.add_argument("--sizes", default="1080,500,250", help="גדלים מופרדים בפסיקים, למשל 1080,500")
     ap.add_argument("--out-dir", default="./out_images", help="תיקיית יצוא")
     args = ap.parse_args()
 
@@ -51,20 +50,28 @@ def main():
     zips = {size: zipfile.ZipFile(os.path.join(args.out_dir, f"images_{size}.zip"), "w", zipfile.ZIP_DEFLATED) for size in sizes}
 
     for _, row in df.iterrows():
-        sku = (row.get(args.sku_col) or "").strip()
+        raw_sku = (row.get(args.sku_col) or "").strip()
+        sku = clean_sku(raw_sku)
         urls = normalize_urls(row.get(args.images_col, ""))
-        for idx, url in enumerate(urls, start=1):
-            content = fetch(url)
-            if not content: continue
-            try:
-                img = Image.open(io.BytesIO(content))
-                for size in sizes:
-                    out = to_square(img, size, (255,255,255))
-                    ib = io.BytesIO()
-                    out.save(ib, format="JPEG", quality=90, optimize=True, progressive=True)
-                    zips[size].writestr(make_filename(sku or "SKU", idx, size, "jpg"), ib.getvalue())
-            except Exception:
-                continue
+        chosen_url = None
+        for url in urls:
+            if url.startswith("http://") or url.startswith("https://"):
+                chosen_url = url
+                break
+        if not chosen_url:
+            continue
+        content = fetch(chosen_url)
+        if not content: 
+            continue
+        try:
+            img = Image.open(io.BytesIO(content))
+            for size in sizes:
+                out = to_square(img, size, (255,255,255))
+                ib = io.BytesIO()
+                out.save(ib, format="JPEG", quality=90, optimize=True, progressive=True)
+                zips[size].writestr(f"{sku}.jpg", ib.getvalue())
+        except Exception:
+            continue
 
     for z in zips.values():
         z.close()
